@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Command states on the remote's buttons: a new options step maps each command of a Hub device
+  whose state source is Home Assistant to the entity it switches (the lights of a room behind
+  one device, a light per command). Its report entry carries `commands`, the state and level of
+  each (Harmony-NG API 13.4), and the remotes draw it on the buttons that send the command. A
+  device mapped only by its commands is on while one of them is on. Needs firmware with
+  `device_state_commands`; without it the device's power is still reported.
+
 ## [0.1.17] - 2026-12-14
 
 ### Added

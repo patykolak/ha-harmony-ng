@@ -29,6 +29,8 @@ CAP_DEVICE_STATE: Final = "device_state"
 """The device state of API.md 13.5: `GET /api/device-state`, the event, the snapshot key."""
 CAP_DEVICE_STATE_REPORTS: Final = "device_state_reports"
 """Reports of the `ha` state source are accepted (API.md 13.4)."""
+CAP_DEVICE_STATE_COMMANDS: Final = "device_state_commands"
+"""A report entry may carry `commands`, the state of single commands (13.4)."""
 
 ALL_CAPABILITIES: Final = frozenset(
     {
@@ -46,5 +48,6 @@ ALL_CAPABILITIES: Final = frozenset(
         CAP_HA_BRIDGE,
         CAP_DEVICE_STATE,
         CAP_DEVICE_STATE_REPORTS,
+        CAP_DEVICE_STATE_COMMANDS,
     }
 )

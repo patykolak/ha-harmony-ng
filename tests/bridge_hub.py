@@ -45,6 +45,7 @@ INSTANCE = re.compile(r"[0-9a-f]{32}")
 FORBIDDEN = re.compile(r"[<>\x00-\x1f\x7f]")
 # 13.4, device_state.c: DS_MAX entries, the 90 s rule, ds_text_ok
 MAX_STATE_DEVICES = 96
+MAX_COMMAND_STATES = 24  # DS_CMD_PER_DEV
 REPORT_STALE = 90.0
 REPORT_TEXT = re.compile(r"[\x00-\x1f\x7f-\x9f\ud800-\udfff]")
 PLAYING = ("playing", "paused", "idle")
@@ -100,6 +101,29 @@ def _entry_error(item: Mapping[str, Any]) -> str | None:
             return "app must be a string of at most 32 bytes, or null"
         if REPORT_TEXT.search(value):
             return "app must be UTF-8 text without control characters"
+    return _commands_error(item.get("commands"))
+
+
+def _commands_error(commands: Any) -> str | None:
+    """Return why `commands` is refused (parse_entry_commands), None when it is not."""
+    if commands is None:
+        return None
+    if not isinstance(commands, Mapping):
+        return "commands must be an object of command names, or null"
+    if len(commands) > MAX_COMMAND_STATES:
+        return "commands: more than 24 for one device"
+    for name, value in commands.items():
+        if not 1 <= len(name.encode(errors="replace")) <= 47:
+            return "a command name must be 1 to 47 bytes"
+        if REPORT_TEXT.search(name):
+            return "a command name must be UTF-8 text without control characters"
+        power = value
+        if isinstance(value, Mapping):
+            if not _unit(value.get("level")):
+                return "a command's level must be from 0 to 1, or null"
+            power = value.get("power")
+        if power not in ("on", "off", "unknown"):
+            return "a command's power must be on, off or unknown"
     return None
 
 
@@ -115,11 +139,15 @@ def _text(value: Any, what: str, *, limit: int = 63, nullable: bool = False) -> 
 class FakeBridgeHub(FakeHub):
     """The fake Hub of the library tests, with the bridge of section 12 on top."""
 
-    def __init__(self, *, capability: bool = True, reports: bool = True) -> None:
+    def __init__(
+        self, *, capability: bool = True, reports: bool = True, commands: bool = True
+    ) -> None:
         super().__init__()
         self.capability = capability
         # 13.4: the capabilities device_state and device_state_reports
         self.reports_capability = reports
+        # 13.4 commands: the capability device_state_commands
+        self.commands_capability = commands
         self.reports: list[dict[str, Any]] = []
         self.report_answers: list[dict[str, Any]] = []
         self.report_session: int | None = None
@@ -178,12 +206,15 @@ class FakeBridgeHub(FakeHub):
         caps = [
             c
             for c in hub.get("capabilities", [])
-            if c not in ("ha_bridge", "device_state", "device_state_reports")
+            if c
+            not in ("ha_bridge", "device_state", "device_state_reports", "device_state_commands")
         ]
         if self.capability:
             caps.append("ha_bridge")
         if self.reports_capability:
             caps.extend(("device_state", "device_state_reports"))
+            if self.commands_capability:
+                caps.append("device_state_commands")
         hub["capabilities"] = caps
         hub["auth_enabled"] = self.auth_enabled
         self.snapshot = {**self.snapshot, "hub": hub}
@@ -453,6 +484,19 @@ class FakeBridgeHub(FakeHub):
             }
             for field in ("input", "volume", "muted", "playing", "app", "level"):
                 entry[field] = item.get(field)
+            if self.commands_capability and item.get("commands"):
+                # entry_json: power and level of each; an unavailable device's are unknown
+                entry["commands"] = {
+                    name: {
+                        "power": (value if isinstance(value, str) else value["power"])
+                        if item["available"]
+                        else "unknown",
+                        "level": None
+                        if isinstance(value, str) or not item["available"]
+                        else value.get("level"),
+                    }
+                    for name, value in item["commands"].items()
+                }
             applied[device] = entry
         self.report_session, self.report_seq = session, seq
         self.last_report_at = now

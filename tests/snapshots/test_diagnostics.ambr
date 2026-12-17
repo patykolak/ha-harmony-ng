@@ -42,6 +42,7 @@
       'version': 1,
     }),
     'reports': dict({
+      'commands_mapped': 0,
       'devices': list([
       ]),
       'last_answer': None,

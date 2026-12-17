@@ -30,6 +30,7 @@ from homeassistant.helpers.selector import (
 from homeassistant.helpers.service_info.zeroconf import ZeroconfServiceInfo
 
 from .const import (
+    CONF_COMMAND_STATES,
     CONF_DEFAULT_ACTIVITY,
     CONF_DELAY_SECS,
     CONF_EXPORT,
@@ -46,6 +47,7 @@ from .const import (
 )
 from .export import EXPORT_DOMAINS, MAX_FRAME
 from .pyharmonyng import (
+    CAP_DEVICE_STATE_COMMANDS,
     CAP_DEVICE_STATE_REPORTS,
     CAP_HA_BRIDGE,
     MIN_API_VERSION,
@@ -58,6 +60,7 @@ from .pyharmonyng import (
     HarmonyNgUnsupportedError,
     HubStatus,
 )
+from .report import MAX_COMMANDS, command_name_ok
 
 if TYPE_CHECKING:
     from . import HarmonyNgData
@@ -298,9 +301,14 @@ class HarmonyNgOptionsFlow(OptionsFlowWithReload):
     the new catalog on the entry's connection (Harmony-NG docs/API.md section 12).
     """
 
+    _command_device: str | None = None
+    """The device whose commands step `command_map` maps."""
+
     async def async_step_init(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
-        """Offer the two steps."""
-        return self.async_show_menu(step_id="init", menu_options=["settings", "export", "state"])
+        """Offer the steps."""
+        return self.async_show_menu(
+            step_id="init", menu_options=["settings", "export", "state", "commands"]
+        )
 
     async def async_step_settings(
         self, user_input: dict[str, Any] | None = None
@@ -457,6 +465,123 @@ class HarmonyNgOptionsFlow(OptionsFlowWithReload):
             description_placeholders=placeholders,
         )
 
+    async def async_step_commands(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        """Choose a Hub device whose single commands report their state (13.4 `commands`).
+
+        For a device that is a group of things switched one command each, such as the lights
+        of a room: each command gets the entity it switches, and the remotes draw that
+        entity's state on the buttons that send the command.
+        """
+        entry = self.config_entry
+        runtime = getattr(entry, "runtime_data", None)
+        if runtime is None or runtime.coordinator.data is None:
+            return self.async_abort(reason="not_loaded")
+        if not runtime.coordinator.data.has(CAP_DEVICE_STATE_COMMANDS):
+            return self.async_abort(reason="commands_firmware_too_old")
+        devices = [
+            device
+            for device in runtime.coordinator.data.inventory.devices
+            if device.state_source == "ha" and device.ha_key is None and device.commands
+        ]
+        if not devices:
+            return self.async_abort(reason="state_no_device")
+        if user_input is not None:
+            self._command_device = user_input[CONF_DEVICE]
+            return await self.async_step_command_map()
+        mapped = entry.options.get(CONF_COMMAND_STATES, {})
+        options = [
+            SelectOptionDict(
+                value=device.id,
+                label=(
+                    f"{device.name} ({len(mapped[device.id])})"
+                    if mapped.get(device.id)
+                    else device.name
+                ),
+            )
+            for device in sorted(devices, key=lambda d: (d.name.casefold(), d.id))
+        ]
+        schema = probatio.Schema(
+            {
+                probatio.Required(CONF_DEVICE): SelectSelector(
+                    SelectSelectorConfig(options=options, mode=SelectSelectorMode.DROPDOWN)
+                )
+            }
+        )
+        return self.async_show_form(step_id="commands", data_schema=schema)
+
+    async def async_step_command_map(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        """Map each command of the chosen device to the entity it switches."""
+        entry = self.config_entry
+        runtime = getattr(entry, "runtime_data", None)
+        device_id = self._command_device
+        data = runtime.coordinator.data if runtime is not None else None
+        device = data.inventory.device(device_id) if data is not None and device_id else None
+        if runtime is None or device is None:
+            return self.async_abort(reason="not_loaded")
+        # The Hub takes a command name of 1 to 47 bytes without control characters; the
+        # others cannot carry a state
+        names = [name for name in dict.fromkeys(device.commands) if command_name_ok(name)]
+        registry = er.async_get(self.hass)
+        errors: dict[str, str] = {}
+        placeholders = {"problems": "", "device": device.name, "max": str(MAX_COMMANDS)}
+        all_mapped: dict[str, dict[str, str]] = {
+            dev: dict(cmds) for dev, cmds in entry.options.get(CONF_COMMAND_STATES, {}).items()
+        }
+        if user_input is not None:
+            mapping: dict[str, str] = {}
+            problems: list[str] = []
+            for name in names:
+                entity_id = user_input.get(name)
+                if not entity_id:
+                    continue
+                entity = registry.async_get(entity_id)
+                if entity is None:
+                    problems.append(f"{entity_id} has no unique id")
+                elif entity.platform == DOMAIN:
+                    problems.append(f"{entity_id} belongs to this integration")
+                else:
+                    mapping[name] = entity.id
+            if len(mapping) > MAX_COMMANDS:
+                problems.append(f"{len(mapping)} commands, the Hub keeps {MAX_COMMANDS}")
+            if problems:
+                errors["base"] = "commands_refused"
+                placeholders["problems"] = "; ".join(problems)
+            else:
+                if mapping:
+                    all_mapped[device.id] = mapping
+                else:
+                    all_mapped.pop(device.id, None)
+                # The reports change without a reload of the entry
+                self.automatic_reload = False
+                runtime.reporter.async_set_command_mapping(all_mapped)
+                return self.async_create_entry(
+                    data={**entry.options, CONF_COMMAND_STATES: all_mapped}
+                )
+        current = all_mapped.get(device.id, {})
+        fields: dict[Any, Any] = {}
+        for name in names:
+            entity_id = (
+                er.async_resolve_entity_id(registry, current[name]) if name in current else None
+            )
+            key = (
+                probatio.Optional(name, description={"suggested_value": entity_id})
+                if entity_id
+                else probatio.Optional(name)
+            )
+            fields[key] = EntitySelector(EntitySelectorConfig(domain=list(COMMAND_DOMAINS)))
+        return self.async_show_form(
+            step_id="command_map",
+            data_schema=probatio.Schema(fields),
+            errors=errors,
+            description_placeholders=placeholders,
+        )
+
+
+CONF_DEVICE: Final = "device"
 
 # The entities whose state the reporter maps (report.state_entry); anything with on and off
 STATE_DOMAINS: Final = (
@@ -467,6 +592,17 @@ STATE_DOMAINS: Final = (
     "light",
     "media_player",
     "remote",
+    "switch",
+)
+
+# The entities a command's state comes from (report.command_state)
+COMMAND_DOMAINS: Final = (
+    "binary_sensor",
+    "cover",
+    "fan",
+    "input_boolean",
+    "light",
+    "media_player",
     "switch",
 )
 

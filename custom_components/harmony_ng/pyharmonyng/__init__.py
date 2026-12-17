@@ -9,6 +9,7 @@ from __future__ import annotations
 from .capabilities import (
     ALL_CAPABILITIES,
     CAP_DEVICE_STATE,
+    CAP_DEVICE_STATE_COMMANDS,
     CAP_DEVICE_STATE_REPORTS,
     CAP_EVENTS,
     CAP_HA_BRIDGE,
@@ -96,6 +97,7 @@ __all__ = [
     "ALL_CAPABILITIES",
     "BRIDGE_FRAME_TYPES",
     "CAP_DEVICE_STATE",
+    "CAP_DEVICE_STATE_COMMANDS",
     "CAP_DEVICE_STATE_REPORTS",
     "CAP_EVENTS",
     "CAP_HA_BRIDGE",
