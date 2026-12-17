@@ -10,6 +10,12 @@ One report holds every device; changes are gathered for 2 s, a report goes at le
 instance is stored on the Hub, reports are taken only from the bridge's connection (13.4),
 so then the bridge must have this connection first. Nothing runs without the capability
 `device_state_reports` or without a device to report.
+
+A plain device may also report the state of single commands (13.4 `commands`, firmware with
+`device_state_commands`): a device that is a group of things switched one command each, such
+as the lights of a room, each command mapped in the options flow to the entity it switches.
+The remotes draw that state on the buttons that send the command. A device mapped only by
+its commands is available while one of them is, and on while one of them is on.
 """
 
 from __future__ import annotations
@@ -28,9 +34,10 @@ from homeassistant.helpers import entity_registry as er, issue_registry as ir
 from homeassistant.helpers.event import async_call_later, async_track_state_change_event
 
 from .bridge import HaBridge
-from .const import CONF_STATE_ENTITIES, DOMAIN, ISSUE_STATE_REPORTS_REFUSED
+from .const import CONF_COMMAND_STATES, CONF_STATE_ENTITIES, DOMAIN, ISSUE_STATE_REPORTS_REFUSED
 from .coordinator import HarmonyNgCoordinator
 from .pyharmonyng import (
+    CAP_DEVICE_STATE_COMMANDS,
     CAP_DEVICE_STATE_REPORTS,
     MAX_ADMIN_FRAME,
     HarmonyNgError,
@@ -53,6 +60,10 @@ MAX_FRAME: Final = 4095
 """A WebSocket frame on a connection without an admin token while authentication is on."""
 MAX_INPUT: Final = 63
 MAX_APP: Final = 32
+MAX_COMMANDS: Final = 24
+"""Command states of one device (device_state.c DS_CMD_PER_DEV)."""
+MAX_COMMAND_NAME: Final = 47
+"""Bytes of a command name the Hub takes in `commands`."""
 
 # 13.4: text without control characters U+0000 to U+001F and U+007F to U+009F
 _CONTROL = re.compile(r"[\x00-\x1f\x7f-\x9f]")
@@ -61,6 +72,9 @@ _CONTROL = re.compile(r"[\x00-\x1f\x7f-\x9f]")
 POWER_ON_STATES: Final = frozenset({"on", "idle", "playing", "paused", "buffering"})
 POWER_OFF_STATES: Final = frozenset({"off", "standby"})
 PLAYING_STATES: Final = frozenset({"playing", "paused", "idle"})
+# A command's state: a cover that is open is on (its button shows it lit), closed is off
+COMMAND_ON_STATES: Final = POWER_ON_STATES | {"open", "opening", "home"}
+COMMAND_OFF_STATES: Final = POWER_OFF_STATES | {"closed", "closing", "not_home"}
 
 
 def monotonic() -> float:
@@ -135,6 +149,65 @@ def state_entry(
     return entry
 
 
+def _level(state: State) -> float | None:
+    attributes = state.attributes
+    if state.domain == "light":
+        return _fraction(attributes.get("brightness"), 255)
+    if state.domain == "fan":
+        return _fraction(attributes.get("percentage"), 100)
+    if state.domain == "cover":
+        return _fraction(attributes.get("current_position"), 100)
+    return None
+
+
+def command_state(state: State | None) -> str | dict[str, Any]:
+    """Return a command's value in `commands` (13.4) from the entity it switches.
+
+    "on", "off" or "unknown"; {"power": ..., "level": 0..1} when the entity has a level
+    (a dimmed light, a fan's speed, a cover's position) and is not unknown.
+    """
+    if state is None or state.state == STATE_UNAVAILABLE:
+        return "unknown"
+    value = state.state
+    power = (
+        "on" if value in COMMAND_ON_STATES else "off" if value in COMMAND_OFF_STATES else "unknown"
+    )
+    level = _level(state) if power == "on" else None
+    if level is None:
+        return power
+    return {"power": power, "level": level}
+
+
+def command_name_ok(name: str) -> bool:
+    """Return whether the Hub takes `name` as a key of `commands` (13.4)."""
+    return 1 <= len(name.encode("utf-8", "surrogatepass")) <= MAX_COMMAND_NAME and not (
+        _CONTROL.search(name) or any(0xD800 <= ord(c) <= 0xDFFF for c in name)
+    )
+
+
+def commands_entry(
+    device_id: str, states: Mapping[str, State | None], *, with_commands: bool = True
+) -> dict[str, Any]:
+    """Return the report entry of a device mapped only by its commands.
+
+    Available while one of the entities is; on while one is on, off once every one is
+    known and off, unknown otherwise (13.4 power).
+    """
+    values = {name: command_state(state) for name, state in states.items()}
+    available = any(
+        state is not None and state.state != STATE_UNAVAILABLE for state in states.values()
+    )
+    if not available:
+        entry: dict[str, Any] = {"device": device_id, "available": False, "power": "unknown"}
+    else:
+        powers = {v if isinstance(v, str) else v["power"] for v in values.values()}
+        power = "on" if "on" in powers else "off" if powers == {"off"} else "unknown"
+        entry = {"device": device_id, "available": True, "power": power}
+    if with_commands and values:
+        entry["commands"] = values
+    return entry
+
+
 @callback
 def _is_rename(data: er.EventEntityRegistryUpdatedData) -> bool:
     """Return whether the registry event is an entity id that changed."""
@@ -145,8 +218,19 @@ def _is_rename(data: er.EventEntityRegistryUpdatedData) -> bool:
 class Source:
     """Where a reported Hub device takes its state from."""
 
-    entity_id: str
+    entity_id: str | None
+    """The entity of the whole device; None for a device mapped only by its commands."""
     inputs: tuple[str, ...] | None = None
+    commands: tuple[tuple[str, str], ...] = ()
+    """(Hub command name, entity id) of each command whose state is reported."""
+
+    @property
+    def entity_ids(self) -> frozenset[str]:
+        """Return every entity the device's report entry is made from."""
+        ids = {entity_id for _name, entity_id in self.commands}
+        if self.entity_id is not None:
+            ids.add(self.entity_id)
+        return frozenset(ids)
 
 
 class StateReporter:
@@ -165,6 +249,10 @@ class StateReporter:
         self.coordinator = coordinator
         self.bridge = bridge
         self._mapping: dict[str, str] = dict(entry.options.get(CONF_STATE_ENTITIES, {}))
+        self._command_mapping: dict[str, dict[str, str]] = {
+            device: dict(commands)
+            for device, commands in entry.options.get(CONF_COMMAND_STATES, {}).items()
+        }
         self._clock: Callable[[], float] = monotonic
         self.session = int(time.time() * 1000)
         self.seq = 0
@@ -192,6 +280,16 @@ class StateReporter:
         return dict(self._mapping)
 
     @property
+    def command_mapping(self) -> dict[str, dict[str, str]]:
+        """Return the mapped commands: device id to command name to registry id."""
+        return {device: dict(commands) for device, commands in self._command_mapping.items()}
+
+    @property
+    def commands_capable(self) -> bool:
+        """Return whether the Hub takes `commands` in a report entry."""
+        return CAP_DEVICE_STATE_COMMANDS in self.coordinator.transport.capabilities
+
+    @property
     def capable(self) -> bool:
         """Return whether the Hub takes reports."""
         return CAP_DEVICE_STATE_REPORTS in self.coordinator.transport.capabilities
@@ -214,6 +312,13 @@ class StateReporter:
     def async_set_mapping(self, mapping: Mapping[str, str]) -> None:
         """Use another mapping, chosen in the options flow, and report it at once."""
         self._mapping = dict(mapping)
+        self._refresh()
+        self._schedule(0)
+
+    @callback
+    def async_set_command_mapping(self, mapping: Mapping[str, Mapping[str, str]]) -> None:
+        """Use other command mappings, chosen in the options flow, and report them at once."""
+        self._command_mapping = {device: dict(commands) for device, commands in mapping.items()}
         self._refresh()
         self._schedule(0)
 
@@ -250,7 +355,60 @@ class StateReporter:
             if device is None or device.state_source != REPORTER or entity is None:
                 continue
             sources.setdefault(hub_id, Source(entity.entity_id))
+        for hub_id, commands in self._command_mapping.items():
+            device = data.inventory.device(hub_id) if data is not None else None
+            if (
+                device is None
+                or device.state_source != REPORTER
+                or hub_id in self._exported(sources)
+            ):
+                continue
+            mapped = tuple(
+                (name, entity.entity_id)
+                for name, registry_id in sorted(commands.items())
+                if name in device.commands
+                and command_name_ok(name)
+                and (entity := registry.entities.get_entry(registry_id)) is not None
+            )[:MAX_COMMANDS]
+            if not mapped:
+                continue
+            source = sources.get(hub_id)
+            sources[hub_id] = (
+                Source(None, commands=mapped)
+                if source is None
+                else Source(source.entity_id, inputs=source.inputs, commands=mapped)
+            )
         return sources
+
+    def _exported(self, sources: Mapping[str, Source]) -> frozenset[str]:
+        """Return the Hub ids of the exported devices among `sources` (their state is their own)."""
+        catalog = self.bridge.catalog
+        if catalog is None:
+            return frozenset()
+        ids = {self.bridge.device_ids.get(device.key) for device in catalog.devices}
+        return frozenset(hub_id for hub_id in sources if hub_id in ids)
+
+    def report_entry(self, hub_id: str, source: Source) -> dict[str, Any]:
+        """Return the report entry of one device from the current states."""
+        states = self.hass.states
+        with_commands = self.commands_capable
+        if source.entity_id is None:
+            return commands_entry(
+                hub_id,
+                {name: states.get(entity_id) for name, entity_id in source.commands},
+                with_commands=with_commands,
+            )
+        entry = state_entry(hub_id, states.get(source.entity_id), inputs=source.inputs)
+        if with_commands and source.commands:
+            if entry["available"]:
+                entry["commands"] = {
+                    name: command_state(states.get(entity_id))
+                    for name, entity_id in source.commands
+                }
+            else:
+                # Rule 2 on the Hub: an unavailable device's commands are unknown
+                entry["commands"] = dict.fromkeys((name for name, _ in source.commands), "unknown")
+        return entry
 
     def _wanted(self) -> bool:
         # With no source left the reporter sends one last report, with no device, then
@@ -263,7 +421,7 @@ class StateReporter:
         self._bridge_changed()
         had = bool(self._entity_ids)
         sources = self.sources() if self.capable else {}
-        entity_ids = frozenset(source.entity_id for source in sources.values())
+        entity_ids = frozenset().union(*(source.entity_ids for source in sources.values()))
         if entity_ids != self._entity_ids:
             if self._unsub_states is not None:
                 self._unsub_states()
@@ -315,9 +473,9 @@ class StateReporter:
         """Report a change of what the Hub sees; a media player's position alone is none."""
         entity_id = event.data["entity_id"]
         for hub_id, source in self.sources().items():
-            if source.entity_id != entity_id:
+            if entity_id not in source.entity_ids:
                 continue
-            entry = state_entry(hub_id, event.data["new_state"], inputs=source.inputs)
+            entry = self.report_entry(hub_id, source)
             if self._last_entries.get(hub_id) != entry:
                 self._schedule(COALESCE)
                 return
@@ -418,10 +576,7 @@ class StateReporter:
                     self.bridge.async_need_bridge()
                 return
         sources = self.sources()
-        states = [
-            state_entry(hub_id, self.hass.states.get(source.entity_id), inputs=source.inputs)
-            for hub_id, source in sorted(sources.items())
-        ]
+        states = [self.report_entry(hub_id, source) for hub_id, source in sorted(sources.items())]
         self.seq += 1
         report = {"reporter": REPORTER, "session": self.session, "seq": self.seq, "states": states}
         # 65535 bytes only on the bridge's connection, which has an admin token while

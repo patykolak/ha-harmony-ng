@@ -41,6 +41,9 @@ PREVIOUS_ACTIVITY: Final = "previous"
 CONF_EXPORT: Final = "export"
 # Plain Hub devices whose state an entity reports: Hub device id to entity registry id (13.4)
 CONF_STATE_ENTITIES: Final = "state_entities"
+CONF_COMMAND_STATES: Final = "command_states"
+"""Per plain Hub device with the state source ha: Hub command name to the registry id of the
+entity that tells that command's state (API.md 13.4 `commands`)."""
 
 ZEROCONF_TYPE: Final = "_harmony-ng._tcp.local."
 TXT_ID: Final = "id"

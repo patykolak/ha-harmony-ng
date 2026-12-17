@@ -163,6 +163,21 @@ input to skip steps that are already done.
 - While a Home Assistant instance is the Hub's bridge, only it may report. A repair says so when
   the Hub refuses the reports.
 
+### Command states on the remote's buttons
+
+A Hub device can be a group of things switched one command each: the lights of a room behind one
+MQTT device, with a command per light. On firmware with `device_state_commands`, the options step
+**Command states for the remote's buttons** maps each command of such a device to the entity it
+switches. The device's report then carries the state of each command, and the remotes (Harmony
+Elite with Harmony-NG firmware that draws it) show on every on-screen button, favourite and
+device page row that sends the command whether it is on, and how far a dimmed light is up.
+
+- The device's state source must be Home Assistant on the Hub, as for **Report state to
+  Harmony-NG**. A device mapped in both steps takes its power from its own entity; a device
+  mapped only here is on while one of its commands is on.
+- At most 24 commands per device; a command name longer than 47 bytes cannot carry a state.
+- This replaces the MQTT package of the first prototype: nothing has to be configured in MQTT.
+
 ## Actions
 
 Besides the standard `remote` actions, the integration provides:

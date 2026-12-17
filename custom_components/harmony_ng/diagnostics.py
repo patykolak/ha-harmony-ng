@@ -42,6 +42,7 @@ async def async_get_config_entry_diagnostics(
         "reports": {
             "devices": sorted(reporter.sources()),
             "mapped": len(reporter.mapping),
+            "commands_mapped": sum(len(c) for c in reporter.command_mapping.values()),
             "session": reporter.session,
             "seq": reporter.seq,
             "last_answer": reporter.last_answer,

@@ -767,6 +767,15 @@ The integration reports the state of Home Assistant entities to the Hub, as Harm
   32 bytes on a character boundary. A value out of range or of the wrong type is left out rather than sent, since the
   Hub would reject the whole entry. An exported device's `input` is sent only when it is one of its select's options,
   unchanged as the catalog sent it.
+- **Command states.** On firmware with `device_state_commands`, a plain device whose `stateSource` is `ha` may also
+  report the state of single commands (13.4 `commands`): the options step "Command states for the remote's buttons"
+  picks a device, then maps each of its commands to the entity it switches (options `command_states`: Hub device id to
+  command name to entity registry id; at most 24, names of 1 to 47 bytes). A command's value is `on`, `off` or
+  `unknown` from the closed list (a cover `open` is `on`, `closed` `off`), or `{"power", "level"}` when the entity is on
+  and has a level. A device with its own entity keeps its power from it; one mapped only by commands is available while
+  one entity is, `on` while one is on, `off` once every one is off. An unavailable device's commands are `unknown`
+  (13.4 rule 2). A command the Hub device no longer has is left out. Without the capability the entry goes without
+  `commands`.
 - **Timing.** One report holds every device. Changes are gathered for 2 s, a report goes at least every 30 s (counted
   from the last report's send) and at most once a second (counted from accepted reports, as the Hub counts: after a
   `409` it goes at once), and at once after a connect, which covers a Hub restart. A change that leaves a device's entry
