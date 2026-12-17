@@ -776,6 +776,9 @@ The integration reports the state of Home Assistant entities to the Hub, as Harm
   one entity is, `on` while one is on, `off` once every one is off. An unavailable device's commands are `unknown`
   (13.4 rule 2). A command the Hub device no longer has is left out. Without the capability the entry goes without
   `commands`.
+- **Now playing.** On firmware with `device_state_media` a media player's entry also carries `title` (`media_title`)
+  and `artist` (`media_artist`), each cut to 63 bytes like the other text; the remotes show them with `playing` and
+  `volume`. Without the capability they are left out.
 - **Timing.** One report holds every device. Changes are gathered for 2 s, a report goes at least every 30 s (counted
   from the last report's send) and at most once a second (counted from accepted reports, as the Hub counts: after a
   `409` it goes at once), and at once after a connect, which covers a Hub restart. A change that leaves a device's entry

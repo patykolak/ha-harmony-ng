@@ -101,6 +101,13 @@ def _entry_error(item: Mapping[str, Any]) -> str | None:
             return "app must be a string of at most 32 bytes, or null"
         if REPORT_TEXT.search(value):
             return "app must be UTF-8 text without control characters"
+    for field in ("title", "artist"):
+        value = item.get(field)
+        if value is not None:
+            if not isinstance(value, str) or not 1 <= len(value.encode(errors="replace")) <= 63:
+                return f"{field} must be text of 1 to 63 bytes, or null"
+            if REPORT_TEXT.search(value):
+                return f"{field} must be UTF-8 text without control characters"
     return _commands_error(item.get("commands"))
 
 
@@ -140,7 +147,12 @@ class FakeBridgeHub(FakeHub):
     """The fake Hub of the library tests, with the bridge of section 12 on top."""
 
     def __init__(
-        self, *, capability: bool = True, reports: bool = True, commands: bool = True
+        self,
+        *,
+        capability: bool = True,
+        reports: bool = True,
+        commands: bool = True,
+        media: bool = True,
     ) -> None:
         super().__init__()
         self.capability = capability
@@ -148,6 +160,8 @@ class FakeBridgeHub(FakeHub):
         self.reports_capability = reports
         # 13.4 commands: the capability device_state_commands
         self.commands_capability = commands
+        # 13.4 title and artist: the capability device_state_media
+        self.media_capability = media
         self.reports: list[dict[str, Any]] = []
         self.report_answers: list[dict[str, Any]] = []
         self.report_session: int | None = None
@@ -207,7 +221,13 @@ class FakeBridgeHub(FakeHub):
             c
             for c in hub.get("capabilities", [])
             if c
-            not in ("ha_bridge", "device_state", "device_state_reports", "device_state_commands")
+            not in (
+                "ha_bridge",
+                "device_state",
+                "device_state_reports",
+                "device_state_commands",
+                "device_state_media",
+            )
         ]
         if self.capability:
             caps.append("ha_bridge")
@@ -215,6 +235,8 @@ class FakeBridgeHub(FakeHub):
             caps.extend(("device_state", "device_state_reports"))
             if self.commands_capability:
                 caps.append("device_state_commands")
+            if self.media_capability:
+                caps.append("device_state_media")
         hub["capabilities"] = caps
         hub["auth_enabled"] = self.auth_enabled
         self.snapshot = {**self.snapshot, "hub": hub}
@@ -484,6 +506,13 @@ class FakeBridgeHub(FakeHub):
             }
             for field in ("input", "volume", "muted", "playing", "app", "level"):
                 entry[field] = item.get(field)
+            if self.media_capability:
+                # entry_json: listed only when reported
+                entry.update(
+                    (field, item[field])
+                    for field in ("title", "artist")
+                    if item.get(field) is not None
+                )
             if self.commands_capability and item.get("commands"):
                 # entry_json: power and level of each; an unavailable device's are unknown
                 entry["commands"] = {

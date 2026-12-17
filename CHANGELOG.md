@@ -15,6 +15,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   each (Harmony-NG API 13.4), and the remotes draw it on the buttons that send the command. A
   device mapped only by its commands is on while one of them is on. Needs firmware with
   `device_state_commands`; without it the device's power is still reported.
+- Now playing on the remote: a reported media player's report entry carries `title` and `artist`
+  (`media_title`, `media_artist`, at most 63 bytes each), which the remotes show on the activity
+  screen with the playing state and the volume. Needs firmware with `device_state_media`.
 
 ### Changed
 
