@@ -178,6 +178,14 @@ device page row that sends the command whether it is on, and how far a dimmed li
 - At most 24 commands per device; a command name longer than 47 bytes cannot carry a state.
 - This replaces the MQTT package of the first prototype: nothing has to be configured in MQTT.
 
+### Now playing on the remote
+
+On firmware with `device_state_media`, a reported media player also tells the Hub its title and
+artist (`media_title`, `media_artist`). With its playing state and volume, the remotes (Harmony
+Elite with Harmony-NG firmware that shows it) draw them in a band at the bottom of the activity
+screen, for a device the running activity uses: a Music Assistant player mapped in **Report state
+to Harmony-NG**, or an exported one. Nothing has to be set besides that mapping.
+
 ## Actions
 
 Besides the standard `remote` actions, the integration provides:

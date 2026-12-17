@@ -38,6 +38,7 @@ from .const import CONF_COMMAND_STATES, CONF_STATE_ENTITIES, DOMAIN, ISSUE_STATE
 from .coordinator import HarmonyNgCoordinator
 from .pyharmonyng import (
     CAP_DEVICE_STATE_COMMANDS,
+    CAP_DEVICE_STATE_MEDIA,
     CAP_DEVICE_STATE_REPORTS,
     MAX_ADMIN_FRAME,
     HarmonyNgError,
@@ -60,6 +61,8 @@ MAX_FRAME: Final = 4095
 """A WebSocket frame on a connection without an admin token while authentication is on."""
 MAX_INPUT: Final = 63
 MAX_APP: Final = 32
+MAX_MEDIA_TEXT: Final = 63
+"""Bytes of `title` and of `artist` (device_state.c DS_MEDIA_MAX)."""
 MAX_COMMANDS: Final = 24
 """Command states of one device (device_state.c DS_CMD_PER_DEV)."""
 MAX_COMMAND_NAME: Final = 47
@@ -104,7 +107,11 @@ def _fraction(value: Any, scale: float) -> float | None:
 
 
 def state_entry(
-    device_id: str, state: State | None, *, inputs: tuple[str, ...] | None = None
+    device_id: str,
+    state: State | None,
+    *,
+    inputs: tuple[str, ...] | None = None,
+    media: bool = False,
 ) -> dict[str, Any]:
     """Return a device's report entry from its entity's state (13.4).
 
@@ -114,6 +121,8 @@ def state_entry(
         inputs: the names the Hub takes as `input`: the options of an exported device's
             Input select (12.2); None for a plain device, whose input names the Hub does
             not know (13.4, `input`).
+        media: the Hub takes `title` and `artist` (`device_state_media`): a media player's
+            `media_title` and `media_artist`, for the remotes' now playing.
     """
     if state is None or state.state == STATE_UNAVAILABLE:
         # Rule 2: an unavailable device has power unknown
@@ -139,6 +148,9 @@ def state_entry(
         fields["app"] = report_text(attributes.get("app_name"), MAX_APP) or report_text(
             attributes.get("media_title"), MAX_APP
         )
+        if media:
+            fields["title"] = report_text(attributes.get("media_title"), MAX_MEDIA_TEXT)
+            fields["artist"] = report_text(attributes.get("media_artist"), MAX_MEDIA_TEXT)
     elif state.domain == "light":
         fields["level"] = _fraction(attributes.get("brightness"), 255)
     elif state.domain == "fan":
@@ -285,6 +297,11 @@ class StateReporter:
         return {device: dict(commands) for device, commands in self._command_mapping.items()}
 
     @property
+    def media_capable(self) -> bool:
+        """Return whether the Hub takes `title` and `artist` in a report entry."""
+        return CAP_DEVICE_STATE_MEDIA in self.coordinator.transport.capabilities
+
+    @property
     def commands_capable(self) -> bool:
         """Return whether the Hub takes `commands` in a report entry."""
         return CAP_DEVICE_STATE_COMMANDS in self.coordinator.transport.capabilities
@@ -398,7 +415,9 @@ class StateReporter:
                 {name: states.get(entity_id) for name, entity_id in source.commands},
                 with_commands=with_commands,
             )
-        entry = state_entry(hub_id, states.get(source.entity_id), inputs=source.inputs)
+        entry = state_entry(
+            hub_id, states.get(source.entity_id), inputs=source.inputs, media=self.media_capable
+        )
         if with_commands and source.commands:
             if entry["available"]:
                 entry["commands"] = {
