@@ -24,7 +24,7 @@ from custom_components.harmony_ng.const import (
 )
 from custom_components.harmony_ng.diagnostics import async_get_config_entry_diagnostics
 from custom_components.harmony_ng.pyharmonyng import HarmonyNgConnectionError
-from custom_components.harmony_ng.report import StateReporter, report_text, state_entry
+from custom_components.harmony_ng.report import COALESCE, StateReporter, report_text, state_entry
 from homeassistant.const import CONF_HOST, CONF_PORT
 from homeassistant.core import HomeAssistant, State
 from homeassistant.data_entry_flow import FlowResultType
@@ -850,7 +850,7 @@ async def test_only_what_the_hub_sees_is_sent(
     assert reporter(entry)._due == clock[0] + 30
     hass.states.async_set("media_player.tv", "paused", attributes)
     await hass.async_block_till_done()
-    assert reporter(entry)._due == clock[0] + 2
+    assert reporter(entry)._due == clock[0] + COALESCE
     await hass.config_entries.async_unload(entry.entry_id)
 
 

@@ -5,7 +5,7 @@ devices take their state from Home Assistant: exported devices (section 12), who
 is their entity's, and plain Hub devices whose `stateSource` the user set to `ha`, each
 mapped in the options flow to the entity that tells its state.
 
-One report holds every device; changes are gathered for 2 s, a report goes at least every
+One report holds every device; changes are gathered for 0.25 s, a report goes at least every
 30 s and at most once a second, and at once after a connect. While a Home Assistant
 instance is stored on the Hub, reports are taken only from the bridge's connection (13.4),
 so then the bridge must have this connection first. Nothing runs without the capability
@@ -48,7 +48,7 @@ from .pyharmonyng import (
 _LOGGER = logging.getLogger(__name__)
 
 REPORTER: Final = "ha"
-COALESCE: Final = 2.0
+COALESCE: Final = 0.25
 """Seconds to gather changes into one report (13.4 rule 6)."""
 HEARTBEAT: Final = 30.0
 """Seconds between reports when nothing changes (13.4 rule 3)."""
